@@ -94,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private var blobDownloadUri: Uri? = null
     private var blobDownloadFile: File? = null
     private var blobDownloadBytes = 0L
+    private var blobDownloadExpectedBytes = -1L
 
     private val downloadStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -591,7 +592,8 @@ class MainActivity : AppCompatActivity() {
                 val mimeType = payload.optString("mimeType")
                     .takeIf { it.isNotBlank() && it.length <= 127 }
                     ?: "application/octet-stream"
-                if (payload.optLong("size", -1L) > MAX_BLOB_DOWNLOAD_BYTES) {
+                val expectedBytes = payload.optLong("size", -1L)
+                if (expectedBytes > MAX_BLOB_DOWNLOAD_BYTES) {
                     showBlobDownloadToast("Download is too large")
                     return
                 }
@@ -621,6 +623,7 @@ class MainActivity : AppCompatActivity() {
                         blobDownloadOutput = FileOutputStream(file, false)
                     }
                     blobDownloadBytes = 0L
+                    blobDownloadExpectedBytes = expectedBytes
                 } catch (_: Exception) {
                     abortBlobDownload()
                     showBlobDownloadToast("Could not start download")
@@ -658,6 +661,9 @@ class MainActivity : AppCompatActivity() {
             "download_finish" -> {
                 val output = blobDownloadOutput ?: return
                 try {
+                    if (blobDownloadExpectedBytes >= 0L && blobDownloadBytes != blobDownloadExpectedBytes) {
+                        throw IllegalStateException("Download size did not match the source")
+                    }
                     output.flush()
                     output.close()
                     blobDownloadOutput = null
@@ -697,6 +703,7 @@ class MainActivity : AppCompatActivity() {
         blobDownloadUri = null
         blobDownloadFile = null
         blobDownloadBytes = 0L
+        blobDownloadExpectedBytes = -1L
     }
 
     private fun showBlobDownloadToast(message: String) {
@@ -854,8 +861,51 @@ class MainActivity : AppCompatActivity() {
               if (window.__synSoundBlobDownloadInstalled || !window.synSoundNative) return;
               window.__synSoundBlobDownloadInstalled = true;
               var active = false;
+              var pendingUrls = new Set();
+              var originalRevoke = URL.revokeObjectURL.bind(URL);
+              URL.revokeObjectURL = function (url) {
+                if (pendingUrls.has(url)) return;
+                originalRevoke(url);
+              };
               function send(payload) {
                 window.synSoundNative.postMessage(JSON.stringify(payload));
+              }
+              async function saveBlobAnchor(anchor) {
+                if (active || !anchor || !anchor.href || !anchor.href.startsWith("blob:")) return;
+                active = true;
+                var blobUrl = anchor.href;
+                pendingUrls.add(blobUrl);
+                try {
+                  var response = await fetch(blobUrl);
+                  if (!response.ok) throw new Error("Blob could not be read");
+                  var blob = await response.blob();
+                  if (blob.size > 536870912) throw new Error("Download exceeds size limit");
+                  send({
+                    type: "download_start",
+                    filename: anchor.download || "SynSound-download",
+                    mimeType: blob.type || "application/octet-stream",
+                    size: blob.size
+                  });
+                  for (var offset = 0; offset < blob.size; offset += 12288) {
+                    var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
+                    var bytes = new Uint8Array(buffer);
+                    var binary = "";
+                    for (var index = 0; index < bytes.length; index += 0x8000) {
+                      binary += String.fromCharCode.apply(
+                        null,
+                        bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
+                      );
+                    }
+                    send({ type: "download_chunk", data: btoa(binary) });
+                  }
+                  send({ type: "download_finish" });
+                } catch (_) {
+                  try { send({ type: "download_abort" }); } catch (_) {}
+                } finally {
+                  pendingUrls.delete(blobUrl);
+                  originalRevoke(blobUrl);
+                  active = false;
+                }
               }
               document.addEventListener("click", function (event) {
                 var target = event.target;
@@ -863,40 +913,16 @@ class MainActivity : AppCompatActivity() {
                 if (!anchor || !anchor.href || !anchor.href.startsWith("blob:")) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (active) return;
-                active = true;
-                (async function () {
-                  try {
-                    var response = await fetch(anchor.href);
-                    if (!response.ok) throw new Error("Blob could not be read");
-                    var blob = await response.blob();
-                    if (blob.size > 536870912) throw new Error("Download exceeds size limit");
-                    send({
-                      type: "download_start",
-                      filename: anchor.download || "SynSound-download",
-                      mimeType: blob.type || "application/octet-stream",
-                      size: blob.size
-                    });
-                    for (var offset = 0; offset < blob.size; offset += 12288) {
-                      var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
-                      var bytes = new Uint8Array(buffer);
-                      var binary = "";
-                      for (var index = 0; index < bytes.length; index += 0x8000) {
-                        binary += String.fromCharCode.apply(
-                          null,
-                          bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
-                        );
-                      }
-                      send({ type: "download_chunk", data: btoa(binary) });
-                    }
-                    send({ type: "download_finish" });
-                  } catch (_) {
-                    try { send({ type: "download_abort" }); } catch (_) {}
-                  } finally {
-                    active = false;
-                  }
-                })();
+                saveBlobAnchor(anchor);
               }, true);
+              var originalAnchorClick = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function () {
+                if (!this.isConnected && this.download && this.href && this.href.startsWith("blob:")) {
+                  saveBlobAnchor(this);
+                  return;
+                }
+                return originalAnchorClick.apply(this, arguments);
+              };
             })();
         """
 
