@@ -1,38 +1,57 @@
-<p>SynSound for Android is an open-source Android application that provides a secure WebView client for the hosted SynSound acoustic-analysis service.</p>
+<h1>SYNSOUND: Your Audio Analysis Workstation</h1>
 
-<h2>Android application features</h2>
+<p>SYNSOUND is an advanced audio recording, monitoring, analysis and processing workstation. It transforms live microphone input and imported recordings into detailed visual and measurable information, helping you understand not just what you hear, but what is happening throughout the sound spectrum.</p>
+
+<h2>🎙️ Record and Monitor</h2>
 <ul>
-<li>Native Android application shell and WebView integration.</li>
-<li>Microphone permission mediation for the hosted web application.</li>
-<li>Navigation, session persistence, file selection and downloads, and network/error recovery.</li>
-<li>On supported Android System WebView versions, a native acoustic-event detector can analyze bounded mono PCM frames tapped from the hosted application's already-active Web Audio microphone stream while monitoring is active.</li>
-<li>The native audio tap uses an origin-restricted bridge and does not open a second Android microphone capture.</li>
-<li>If the required WebView messaging capability is unavailable, the native audio tap remains inactive rather than falling back to an unrestricted JavaScript bridge.</li>
+<li>Capture live audio through your device's microphone.</li>
+<li>Record and review audio sessions.</li>
+<li>Import existing audio recordings for analysis.</li>
+<li>Monitor sound activity in real time.</li>
 </ul>
 
-<h2>Important limitations</h2>
-<p>The Android APK is a WebView client for the hosted SynSound service. It does not implement every DSP, mastering, transcription, visualization, or forensic workflow as a native Android feature. The hosted web service is proprietary, network-dependent, and uses a fixed service endpoint.</p>
-<p>The native event status and candidate labels are heuristic signals, not definitive acoustic or forensic identifications.</p>
-
-<h2>Privacy and network behavior</h2>
-<p>The Android APK includes no advertising or analytics SDKs. The native bridge processes the PCM frames it receives in memory and does not itself write those frames to disk or send them to a cloud endpoint. However, microphone audio is supplied to the hosted web application when microphone access is granted. This listing makes no claim that audio remains on-device; the hosted service's own audio and network behavior has not been independently audited.</p>
-
-<h2>Open-source components</h2>
-<p>The Android application and Kotlin integration code in this repository are available under the MIT license. The hosted SynSound web service is separate and is not represented as open-source by this Android repository.</p>
-
-<h2>Permissions</h2>
+<h2>📊 Visualize and Analyze Sound</h2>
 <ul>
-<li><strong>RECORD_AUDIO</strong> - Allows microphone access when requested by the hosted SynSound web application.</li>
-<li><strong>INTERNET</strong> - Connects to the hosted SynSound service.</li>
-<li><strong>ACCESS_NETWORK_STATE</strong> - Supports connectivity handling.</li>
-<li><strong>MODIFY_AUDIO_SETTINGS</strong> - Supports Android audio-routing integration.</li>
-<li><strong>WRITE_EXTERNAL_STORAGE</strong> - Legacy external-storage access, limited by the manifest to Android 9 and earlier (API 28 and below).</li>
+<li>Live frequency spectrum analysis.</li>
+<li>Detailed spectrogram visualization.</li>
+<li>Waveform and signal monitoring.</li>
+<li>Acoustic event detection and classification.</li>
+<li>Frequency, amplitude and signal measurements.</li>
+<li>Ultrasonic and infrasonic analysis.</li>
 </ul>
 
-<h2>Technical details</h2>
+<h2>🎚️ Equalization and Audio Processing</h2>
 <ul>
-<li>Package: <code>com.synsound.app</code></li>
-<li>Minimum Android version: Android 8.0 (API 26)</li>
-<li>Target Android version: Android 15 (API 35)</li>
-<li>Release: 1.0.6 (versionCode 6)</li>
+<li>Pragmatic EQ with full-spectrum controls.</li>
+<li>Dedicated ultrasonic and infrasonic EQ workspaces.</li>
+<li>Parametric and graphic equalizers.</li>
+<li>Audio mastering and processing tools.</li>
+<li>Dynamic processing, compression and limiting.</li>
+<li>Customizable processing settings and presets.</li>
 </ul>
+
+<h2>🧠 Speech and Acoustic Intelligence</h2>
+<ul>
+<li>Speech-to-text transcription.</li>
+<li>Timestamped event and transcript records.</li>
+<li>Acoustic event classification.</li>
+<li>Session history, bookmarks and investigation tools.</li>
+<li>Detailed review of detected sounds and signal activity.</li>
+</ul>
+
+<h2>📁 Export and Review</h2>
+<ul>
+<li>Export original and processed recordings.</li>
+<li>Export transcripts and analysis reports.</li>
+<li>Save spectrograms, waveforms and session information.</li>
+<li>Compare recordings and review previous sessions.</li>
+</ul>
+
+<h2>Built for More Than Listening</h2>
+<p>SYNSOUND is designed for audio enthusiasts, sound researchers, field recordists, audio engineers, acoustic investigators and anyone interested in understanding sound in greater detail.</p>
+
+<p>Whether you're recording an environment, examining a difficult audio sample, exploring frequencies beyond ordinary hearing, or working with equalization and audio processing, SYNSOUND brings a broad collection of tools together in one workspace.</p>
+
+<p><strong>Important:</strong> SYNSOUND for Android is the mobile client for the hosted SYNSOUND service. An internet connection is required to access the application. Features and the interface are actively evolving as the hosted platform receives updates.</p>
+
+<p>SYNSOUND is open-source on the Android client side. Explore the source code and contribute to its development.</p>
