@@ -1,1 +1,1 @@
-Android WebView client for SynSound's hosted acoustic-analysis service
+Record, monitor, analyze and enhance audio with advanced sound tools.
