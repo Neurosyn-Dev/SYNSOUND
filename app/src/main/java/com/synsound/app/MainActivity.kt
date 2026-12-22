@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.provider.MediaStore
 import android.view.View
 import android.view.Gravity
 import android.view.ViewGroup
@@ -60,6 +62,9 @@ import com.synsound.sdk.audio.AudioFrame
 import com.synsound.sdk.core.NativeAudioPayloadLimits
 import com.synsound.sdk.core.SynSoundSDK
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -84,6 +89,11 @@ class MainActivity : AppCompatActivity() {
     private val nativeAudioStatusHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val hideNativeAudioStatus = Runnable { nativeAudioStatusView?.visibility = View.GONE }
     private var nativeAudioBridgeInstalled = false
+    private var blobDownloadTapAtDocumentStart = false
+    private var blobDownloadOutput: OutputStream? = null
+    private var blobDownloadUri: Uri? = null
+    private var blobDownloadFile: File? = null
+    private var blobDownloadBytes = 0L
 
     private val downloadStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -374,8 +384,9 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.GONE
                 swipeRefreshLayout.isRefreshing = false
                 CookieManager.getInstance().flush()
-                if (nativeAudioBridgeInstalled && !nativeAudioTapAtDocumentStart && url != null && runCatching { isTrustedHttpsUri(Uri.parse(url)) }.getOrDefault(false)) {
-                    view?.evaluateJavascript(NATIVE_AUDIO_TAP_SCRIPT, null)
+                if (nativeAudioBridgeInstalled && url != null && runCatching { isTrustedHttpsUri(Uri.parse(url)) }.getOrDefault(false)) {
+                    if (!nativeAudioTapAtDocumentStart) view?.evaluateJavascript(NATIVE_AUDIO_TAP_SCRIPT, null)
+                    if (!blobDownloadTapAtDocumentStart) view?.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
                 }
             }
 
@@ -459,6 +470,10 @@ class MainActivity : AppCompatActivity() {
                 val payload = runCatching { JSONObject(rawMessage) }.getOrNull()
                     ?: return@execute
                 val messageType = payload.optString("type")
+                if (messageType.startsWith("download_")) {
+                    handleBlobDownloadMessage(payload)
+                    return@execute
+                }
                 if (messageType == "state" && !payload.optBoolean("active", true)) {
                     runOnUiThread {
                         nativeAudioStatusHandler.removeCallbacks(hideNativeAudioStatus)
@@ -504,7 +519,13 @@ class MainActivity : AppCompatActivity() {
                     NATIVE_AUDIO_TAP_SCRIPT,
                     setOf("https://$TRUSTED_HOST")
                 )
+                WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    BLOB_DOWNLOAD_SCRIPT,
+                    setOf("https://$TRUSTED_HOST")
+                )
                 nativeAudioTapAtDocumentStart = true
+                blobDownloadTapAtDocumentStart = true
             }
         }
     }
@@ -552,6 +573,134 @@ class MainActivity : AppCompatActivity() {
         }
         nativeAudioStatusHandler.removeCallbacks(hideNativeAudioStatus)
         nativeAudioStatusHandler.postDelayed(hideNativeAudioStatus, NATIVE_STATUS_TIMEOUT_MS)
+    }
+
+    /**
+     * Receives bounded chunks from Blob URLs created by the hosted web app.
+     * Messages arrive only from the trusted main-frame origin and are serialized
+     * on nativeAudioExecutor, so one download is written at a time.
+     */
+    private fun handleBlobDownloadMessage(payload: JSONObject) {
+        when (payload.optString("type")) {
+            "download_start" -> {
+                abortBlobDownload()
+                val requestedName = payload.optString("filename").ifBlank { "SynSound-download" }
+                val safeName = requestedName.map { ch ->
+                    if (ch.isLetterOrDigit() || ch in "._- ") ch else '_'
+                }.joinToString("").trim().take(180).ifBlank { "SynSound-download" }
+                val mimeType = payload.optString("mimeType")
+                    .takeIf { it.isNotBlank() && it.length <= 127 }
+                    ?: "application/octet-stream"
+                if (payload.optLong("size", -1L) > MAX_BLOB_DOWNLOAD_BYTES) {
+                    showBlobDownloadToast("Download is too large")
+                    return
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Could not create Downloads entry")
+                        blobDownloadUri = uri
+                        blobDownloadOutput = contentResolver.openOutputStream(uri, "w")
+                            ?: throw IllegalStateException("Could not open Downloads entry")
+                    } else {
+                        // Android 8/9 lack MediaStore.Downloads RELATIVE_PATH support.
+                        // Use the app-specific Downloads directory without broad storage access.
+                        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            ?: throw IllegalStateException("Downloads directory unavailable")
+                        if (!directory.exists() && !directory.mkdirs()) {
+                            throw IllegalStateException("Could not create Downloads directory")
+                        }
+                        val file = File(directory, safeName)
+                        blobDownloadFile = file
+                        blobDownloadOutput = FileOutputStream(file, false)
+                    }
+                    blobDownloadBytes = 0L
+                } catch (_: Exception) {
+                    abortBlobDownload()
+                    showBlobDownloadToast("Could not start download")
+                }
+            }
+            "download_chunk" -> {
+                val output = blobDownloadOutput ?: return
+                val encoded = payload.optString("data")
+                if (encoded.isBlank() || encoded.length > MAX_BLOB_CHUNK_ENCODED_CHARS) {
+                    abortBlobDownload()
+                    showBlobDownloadToast("Download data was invalid")
+                    return
+                }
+                val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+                    ?: run {
+                        abortBlobDownload()
+                        showBlobDownloadToast("Download data was invalid")
+                        return
+                    }
+                if (bytes.isEmpty() || bytes.size > MAX_BLOB_CHUNK_BYTES ||
+                    blobDownloadBytes + bytes.size > MAX_BLOB_DOWNLOAD_BYTES
+                ) {
+                    abortBlobDownload()
+                    showBlobDownloadToast("Download exceeded the size limit")
+                    return
+                }
+                try {
+                    output.write(bytes)
+                    blobDownloadBytes += bytes.size
+                } catch (_: Exception) {
+                    abortBlobDownload()
+                    showBlobDownloadToast("Could not write download")
+                }
+            }
+            "download_finish" -> {
+                val output = blobDownloadOutput ?: return
+                try {
+                    output.flush()
+                    output.close()
+                    blobDownloadOutput = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val uri = blobDownloadUri ?: throw IllegalStateException("Missing download URI")
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        contentResolver.update(uri, values, null, null)
+                    }
+                    val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        "Saved to Downloads"
+                    } else {
+                        "Saved to app-specific Downloads"
+                    }
+                    clearBlobDownloadState()
+                    showBlobDownloadToast(message)
+                } catch (_: Exception) {
+                    abortBlobDownload()
+                    showBlobDownloadToast("Could not finish download")
+                }
+            }
+            "download_abort" -> abortBlobDownload()
+        }
+    }
+
+    private fun abortBlobDownload() {
+        runCatching { blobDownloadOutput?.close() }
+        blobDownloadOutput = null
+        blobDownloadUri?.let { uri -> runCatching { contentResolver.delete(uri, null, null) } }
+        blobDownloadFile?.let { file -> runCatching { file.delete() } }
+        clearBlobDownloadState()
+    }
+
+    private fun clearBlobDownloadState() {
+        blobDownloadOutput = null
+        blobDownloadUri = null
+        blobDownloadFile = null
+        blobDownloadBytes = 0L
+    }
+
+    private fun showBlobDownloadToast(message: String) {
+        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     }
 
     private fun enqueueDownload(download: DownloadRequestData) {
@@ -682,7 +831,8 @@ class MainActivity : AppCompatActivity() {
         fileUploadCallback = null
         pendingDownload = null
         nativeAudioStatusHandler.removeCallbacks(hideNativeAudioStatus)
-        nativeAudioExecutor.shutdownNow()
+        nativeAudioExecutor.execute { abortBlobDownload() }
+        nativeAudioExecutor.shutdown()
         webView.destroy()
         super.onDestroy()
     }
@@ -695,6 +845,60 @@ class MainActivity : AppCompatActivity() {
         const val SYN_SOUND_URL = "https://synsound-beta.base44.app"
         private const val NATIVE_SAMPLE_RATE = 16_000
         private const val NATIVE_STATUS_TIMEOUT_MS = 1_500L
+        private const val MAX_BLOB_CHUNK_BYTES = 12 * 1024
+        private const val MAX_BLOB_CHUNK_ENCODED_CHARS = 16 * 1024
+        private const val MAX_BLOB_DOWNLOAD_BYTES = 512L * 1024L * 1024L
+
+        private const val BLOB_DOWNLOAD_SCRIPT = """
+            (function () {
+              if (window.__synSoundBlobDownloadInstalled || !window.synSoundNative) return;
+              window.__synSoundBlobDownloadInstalled = true;
+              var active = false;
+              function send(payload) {
+                window.synSoundNative.postMessage(JSON.stringify(payload));
+              }
+              document.addEventListener("click", function (event) {
+                var target = event.target;
+                var anchor = target && target.closest ? target.closest("a[download]") : null;
+                if (!anchor || !anchor.href || !anchor.href.startsWith("blob:")) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (active) return;
+                active = true;
+                (async function () {
+                  try {
+                    var response = await fetch(anchor.href);
+                    if (!response.ok) throw new Error("Blob could not be read");
+                    var blob = await response.blob();
+                    if (blob.size > 536870912) throw new Error("Download exceeds size limit");
+                    send({
+                      type: "download_start",
+                      filename: anchor.download || "SynSound-download",
+                      mimeType: blob.type || "application/octet-stream",
+                      size: blob.size
+                    });
+                    for (var offset = 0; offset < blob.size; offset += 12288) {
+                      var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
+                      var bytes = new Uint8Array(buffer);
+                      var binary = "";
+                      for (var index = 0; index < bytes.length; index += 0x8000) {
+                        binary += String.fromCharCode.apply(
+                          null,
+                          bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
+                        );
+                      }
+                      send({ type: "download_chunk", data: btoa(binary) });
+                    }
+                    send({ type: "download_finish" });
+                  } catch (_) {
+                    try { send({ type: "download_abort" }); } catch (_) {}
+                  } finally {
+                    active = false;
+                  }
+                })();
+              }, true);
+            })();
+        """
 
         // A silent side branch taps the existing Web Audio microphone source. It never opens
         // Android AudioRecord and does not change the app's audible DSP/output chain.
