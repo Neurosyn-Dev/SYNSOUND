@@ -1,0 +1,1 @@
+Fix recording exports in the Android wrapper by adding native handling for hosted Blob downloads. Keep ordinary HTTPS downloads supported. Update the F-Droid listing to describe SYNSOUND's audio recording, analysis and processing capabilities.
