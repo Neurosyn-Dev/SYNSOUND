@@ -861,6 +861,7 @@ class MainActivity : AppCompatActivity() {
               if (window.__synSoundBlobDownloadInstalled || !window.synSoundNative) return;
               window.__synSoundBlobDownloadInstalled = true;
               var active = false;
+              var queue = [];
               var pendingUrls = new Set();
               var originalRevoke = URL.revokeObjectURL.bind(URL);
               URL.revokeObjectURL = function (url) {
@@ -870,42 +871,54 @@ class MainActivity : AppCompatActivity() {
               function send(payload) {
                 window.synSoundNative.postMessage(JSON.stringify(payload));
               }
-              async function saveBlobAnchor(anchor) {
-                if (active || !anchor || !anchor.href || !anchor.href.startsWith("blob:")) return;
+              async function processQueue() {
+                if (active) return;
                 active = true;
-                var blobUrl = anchor.href;
-                pendingUrls.add(blobUrl);
-                try {
-                  var response = await fetch(blobUrl);
-                  if (!response.ok) throw new Error("Blob could not be read");
-                  var blob = await response.blob();
-                  if (blob.size > 536870912) throw new Error("Download exceeds size limit");
-                  send({
-                    type: "download_start",
-                    filename: anchor.download || "SynSound-download",
-                    mimeType: blob.type || "application/octet-stream",
-                    size: blob.size
-                  });
-                  for (var offset = 0; offset < blob.size; offset += 12288) {
-                    var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
-                    var bytes = new Uint8Array(buffer);
-                    var binary = "";
-                    for (var index = 0; index < bytes.length; index += 0x8000) {
-                      binary += String.fromCharCode.apply(
-                        null,
-                        bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
-                      );
+                while (queue.length) {
+                  var item = queue.shift();
+                  try {
+                    var response = await fetch(item.url);
+                    if (!response.ok) throw new Error("Blob could not be read");
+                    var blob = await response.blob();
+                    if (blob.size > 536870912) throw new Error("Download exceeds size limit");
+                    send({
+                      type: "download_start",
+                      filename: item.filename,
+                      mimeType: blob.type || "application/octet-stream",
+                      size: blob.size
+                    });
+                    for (var offset = 0; offset < blob.size; offset += 12288) {
+                      var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
+                      var bytes = new Uint8Array(buffer);
+                      var binary = "";
+                      for (var index = 0; index < bytes.length; index += 0x8000) {
+                        binary += String.fromCharCode.apply(
+                          null,
+                          bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
+                        );
+                      }
+                      send({ type: "download_chunk", data: btoa(binary) });
                     }
-                    send({ type: "download_chunk", data: btoa(binary) });
+                    send({ type: "download_finish" });
+                  } catch (_) {
+                    try { send({ type: "download_abort" }); } catch (_) {}
+                  } finally {
+                    pendingUrls.delete(item.url);
+                    originalRevoke(item.url);
                   }
-                  send({ type: "download_finish" });
-                } catch (_) {
-                  try { send({ type: "download_abort" }); } catch (_) {}
-                } finally {
-                  pendingUrls.delete(blobUrl);
-                  originalRevoke(blobUrl);
-                  active = false;
                 }
+                active = false;
+              }
+              function saveBlobAnchor(anchor) {
+                if (!anchor || !anchor.href || !anchor.href.startsWith("blob:")) return;
+                var blobUrl = anchor.href;
+                if (pendingUrls.has(blobUrl)) return;
+                pendingUrls.add(blobUrl);
+                queue.push({
+                  url: blobUrl,
+                  filename: anchor.download || "SynSound-download"
+                });
+                processQueue();
               }
               document.addEventListener("click", function (event) {
                 var target = event.target;
