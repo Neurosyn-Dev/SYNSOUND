@@ -479,7 +479,9 @@ class MainActivity : AppCompatActivity() {
                             .put("type", "download_ack")
                             .put("ackId", ackId)
                             .put("ok", success)
-                        runCatching { replyProxy.postMessage(acknowledgement.toString()) }
+                        runOnUiThread {
+                            runCatching { replyProxy.postMessage(acknowledgement.toString()) }
+                        }
                     }
                     return@execute
                 }
@@ -894,7 +896,7 @@ class MainActivity : AppCompatActivity() {
               };
               var nextAckId = 0;
               var pendingAcks = new Map();
-              window.addEventListener("message", function (event) {
+              window.synSoundNative.addEventListener("message", function (event) {
                 var acknowledgement = event.data;
                 if (typeof acknowledgement === "string") {
                   try { acknowledgement = JSON.parse(acknowledgement); } catch (_) { return; }
