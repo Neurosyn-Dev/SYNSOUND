@@ -854,7 +854,7 @@ class MainActivity : AppCompatActivity() {
         private const val NATIVE_STATUS_TIMEOUT_MS = 1_500L
         private const val MAX_BLOB_CHUNK_BYTES = 12 * 1024
         private const val MAX_BLOB_CHUNK_ENCODED_CHARS = 16 * 1024
-        private const val MAX_BLOB_DOWNLOAD_BYTES = 512L * 1024L * 1024L
+        internal const val MAX_BLOB_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
 
         private const val BLOB_DOWNLOAD_SCRIPT = """
             (function () {
@@ -871,36 +871,59 @@ class MainActivity : AppCompatActivity() {
               function send(payload) {
                 window.synSoundNative.postMessage(JSON.stringify(payload));
               }
+              function sendBytes(bytes) {
+                var binary = "";
+                for (var index = 0; index < bytes.length; index += 0x8000) {
+                  binary += String.fromCharCode.apply(
+                    null,
+                    bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
+                  );
+                }
+                send({ type: "download_chunk", data: btoa(binary) });
+              }
               async function processQueue() {
                 if (active) return;
                 active = true;
                 while (queue.length) {
                   var item = queue.shift();
+                  var reader = null;
                   try {
                     var response = await fetch(item.url);
-                    if (!response.ok) throw new Error("Blob could not be read");
-                    var blob = await response.blob();
-                    if (blob.size > 536870912) throw new Error("Download exceeds size limit");
+                    if (!response.ok || !response.body) throw new Error("Recording could not be read");
+                    var contentLength = Number.parseInt(response.headers.get("content-length") || "", 10);
+                    var expectedBytes = Number.isSafeInteger(contentLength) && contentLength >= 0
+                      ? contentLength
+                      : -1;
+                    if (expectedBytes > 2147483648) throw new Error("Recording exceeds the 2 GiB download limit");
                     send({
                       type: "download_start",
                       filename: item.filename,
-                      mimeType: blob.type || "application/octet-stream",
-                      size: blob.size
+                      mimeType: response.headers.get("content-type") || "application/octet-stream",
+                      size: expectedBytes
                     });
-                    for (var offset = 0; offset < blob.size; offset += 12288) {
-                      var buffer = await blob.slice(offset, offset + 12288).arrayBuffer();
-                      var bytes = new Uint8Array(buffer);
-                      var binary = "";
-                      for (var index = 0; index < bytes.length; index += 0x8000) {
-                        binary += String.fromCharCode.apply(
-                          null,
-                          bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
-                        );
+                    reader = response.body.getReader();
+                    var totalBytes = 0;
+                    while (true) {
+                      var result = await reader.read();
+                      if (result.done) break;
+                      var value = result.value;
+                      for (var offset = 0; offset < value.byteLength; offset += 12288) {
+                        var bytes = value.subarray(offset, Math.min(offset + 12288, value.byteLength));
+                        totalBytes += bytes.byteLength;
+                        if (totalBytes > 2147483648) {
+                          throw new Error("Recording exceeds the 2 GiB download limit");
+                        }
+                        sendBytes(bytes);
                       }
-                      send({ type: "download_chunk", data: btoa(binary) });
+                    }
+                    if (expectedBytes >= 0 && totalBytes !== expectedBytes) {
+                      throw new Error("Recording download was incomplete");
                     }
                     send({ type: "download_finish" });
                   } catch (_) {
+                    if (reader) {
+                      try { await reader.cancel(); } catch (_) {}
+                    }
                     try { send({ type: "download_abort" }); } catch (_) {}
                   } finally {
                     pendingUrls.delete(item.url);
