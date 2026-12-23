@@ -1,0 +1,1 @@
+Fix Android recording exports with streamed Blob downloads and native backpressure. Downloads are saved through Android storage with a strict 2 GiB limit. Includes the approved F-Droid listing assets and descriptions.
