@@ -10,13 +10,13 @@
 [![Base44](https://img.shields.io/badge/Built%20With-Base44-111111.svg)](https://base44.com/)
 [![Web Audio](https://img.shields.io/badge/Audio-Web%20Audio%20API-orange.svg)](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API)
 [![AudioWorklet](https://img.shields.io/badge/Real--Time-AudioWorklet-yellow.svg)](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorklet)
-**F-Droid:** [Submission !47018 is under review](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/47018)
+**F-Droid:** [v1.0.7 metadata MR !63655 merged](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/63655) · screenshots still pending
 [![Build](https://github.com/Neurosyn-Dev/SYNSOUND/actions/workflows/build.yml/badge.svg)](https://github.com/Neurosyn-Dev/SYNSOUND/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 SYNSOUND is a hosted web/PWA acoustic-analysis application paired with an Android WebView client and Kotlin integration layer. The hosted web application provides the main interface and most audio-processing workflows; the Android package adds a secure native shell and a limited set of Android-specific capabilities.
 
-**Important scope distinction:** this repository's Android APK is not a fully native implementation of every DSP, mastering, speech, visualization, or forensic workflow described in the platform documentation. The current published Android release is **1.0.5 (versionCode 5)**. It includes an origin-restricted native acoustic-analysis tap that observes the hosted app's already-active Web Audio microphone stream and produces heuristic event candidates. It does not open a second microphone capture, and its labels are not definitive forensic identifications.
+**Important scope distinction:** this repository contains the native Android wrapper, not a fully native implementation of every DSP, mastering, speech, visualization, or forensic workflow described in the hosted platform. The current Android wrapper source is **1.0.7 (versionCode 7)**. This source adds a trusted-origin, chunked native download path for Blob-based exports from the hosted app while retaining ordinary HTTPS downloads. The hosted service remains `https://synsound-beta.base44.app`; the Base44 application itself is maintained separately. A signed GitHub Release and physical-device verification of recording exports have not yet been confirmed for this source revision.
 
 ---
 
@@ -1373,8 +1373,8 @@ The tap is installed only after the page has loaded; it becomes active when the 
 | Android Language | Kotlin 2.0 |
 | Primary Android Technology | Android WebView |
 | Required Permission | `RECORD_AUDIO` |
-| Version | `1.0.5` |
-| Version Code | `5` |
+| Version | `1.0.7` |
+| Version Code | `7` |
 
 ---
 
@@ -1480,8 +1480,8 @@ The exact implementation language of individual Base44-generated web components 
 | Minimum SDK | 26 |
 | Target SDK | 35 |
 | Compile SDK | 35 |
-| Version | `1.0.5` |
-| Version Code | `5` |
+| Version | `1.0.7` |
+| Version Code | `7` |
 | Primary Permission | `RECORD_AUDIO` |
 | Android Technology | WebView + native integration |
 
@@ -1736,24 +1736,27 @@ Heavy asynchronous work must not interrupt recording or monitoring.
 
 # Current Development Status
 
-**Current published Android release:** 1.0.5  
-**Version code:** 5  
+**Current Android wrapper source:** 1.0.7  
+**Version code:** 7  
 **Stage:** Active beta development
 
-Version 1.0.5 includes the native acoustic-analysis tap described above. The release workflow passed unit tests, native-audio test APK build, release build, signing, and publishing. Device lifecycle smoke checks covered microphone monitoring start/stop, the native indicator, restart, and page reload. Formal spectral-quality validation has not been completed, so the event labels remain heuristic and should not be treated as verified classifications.
+Version 1.0.7 adds native handling for Blob-based downloads created by the hosted web application. The trusted-origin WebView bridge transfers Blob data in bounded chunks and saves it through Android's download storage APIs. The existing HTTPS download path remains supported. This is a wrapper-level compatibility change; it does not modify or replace the hosted Base44 DSP engine.
 
-**Native offline WAV analysis is not in the published release.** [PR #11](https://github.com/Neurosyn-Dev/SYNSOUND/pull/11) remains a separate draft candidate for v1.0.7 / versionCode 7. It adds a native screen for local analysis of uncompressed PCM 16-bit mono/stereo WAV files (8–96 kHz, up to 64 MiB), with RIFF boundary and chunk-padding checks, bounded reads, PCM block-alignment and byte-rate validation, and no file upload. Its CI and parser tests passed, but the feature still requires real-device or emulator smoke testing with valid and invalid WAV files before it can be released. [PR #8](https://github.com/Neurosyn-Dev/SYNSOUND/pull/8) is closed as superseded by PR #11.
+**GitHub verification:** The workflow for upstream commit `33cccf19b8f49d942853e5b9a2caac5ee4f7eb18` passed unit tests, the native-audio test APK build, and the unsigned release APK build. The signing/publish job was skipped because this commit was not a tagged release. A signed GitHub Release has not been published from this commit. Real-device recording save/playback verification remains outstanding.
 
-**F-Droid status:** [fdroiddata MR !47018](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/47018) is updated for v1.0.6 / versionCode 6 and awaits maintainer review. Its recipe pins upstream commit `fd861ca00caa2147d5542f3b05ddbff47861ed90`. Pipeline 3066970026 passed all 9 jobs, including metadata/schema checks, `checkupdates`, the F-Droid source build, and APK artifact verification. The recipe uses `UpdateCheckMode: RepoManifest/main` with `AutoUpdateMode: None` because the v1.0.6 Git tag has not yet been created; future version bumps are therefore handled manually. A passing pipeline is not acceptance into the official F-Droid repository. The Android 15+ edge-to-edge issue reported by the maintainer is fixed in upstream commit `346118b0ac0bd9ebc937bb72ab47c74bf2c050a8` and has been confirmed resolved on a physical Android device. Native offline WAV analysis is excluded and remains a separate v1.0.7 candidate pending device smoke testing. Byte-for-byte reproducible-build comparison remains unverified.
+**F-Droid status:** [fdroiddata MR !63655](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/63655) was merged into the official repository on December 22, 2026. The corrected metadata-ordering pipeline and the official merge-request pipeline both passed. The official metadata now lists category `Multimedia`, website `https://synovamedia.com`, retains the `NonFreeNet` and `TetheredNet` disclosures, and includes builds 1.0.6 and 1.0.7, with 1.0.7 as the current metadata version. The approved short and full descriptions are maintained in this repository's Fastlane metadata. The F-Droid index/public listing refresh has not yet been independently verified.
+
+**Screenshots:** The current F-Droid screenshot set has not been replaced. New screenshots are still pending capture and addition under `fastlane/metadata/android/en-US/images/phoneScreenshots/`. Once those assets are committed, the F-Droid listing can ingest them from the upstream source repository; the merged metadata MR already records the screenshot follow-up.
+
+**Native offline WAV analysis:** [PR #11](https://github.com/Neurosyn-Dev/SYNSOUND/pull/11) remains a separate draft and is not included in the current 1.0.7 F-Droid build. Its release target must be reconciled with the already-assigned 1.0.7 version before it is considered for a future release. [PR #8](https://github.com/Neurosyn-Dev/SYNSOUND/pull/8) is closed as superseded by PR #11.
 
 Current priorities include:
 
-- Stability and performance
-- Hosted GUI user experience and regression testing
-- Android WebView and microphone-permission boundaries
-- Native WAV parser/device smoke testing for PR #11
-- Accurate documentation of hosted-service dependencies and privacy boundaries
-- F-Droid maintainer review
+- Physical-device verification of recording and other Blob-based downloads
+- Capture and commit the new F-Droid screenshots
+- Verify the F-Droid public index/listing refresh
+- Reconcile the separate native offline WAV analysis draft with a future version
+- Continue WebView, microphone-permission, and hosted-service regression checks
 
 Beta builds may contain incomplete or experimental functionality, changing layouts, rendering issues, and ongoing performance tuning.
 
@@ -1858,7 +1861,7 @@ https://base44.com/
 This repository
 
 **F-Droid submission:**  
-https://gitlab.com/fdroid/fdroiddata/-/merge_requests/47018
+https://gitlab.com/fdroid/fdroiddata/-/merge_requests/63655
 
 ---
 
