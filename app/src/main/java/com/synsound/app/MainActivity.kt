@@ -454,7 +454,7 @@ class MainActivity : AppCompatActivity() {
             webView,
             "synSoundNative",
             setOf("https://$TRUSTED_HOST")
-        ) { _, message, sourceOrigin, isMainFrame, _ ->
+        ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
             if (!isMainFrame ||
                 !sourceOrigin.scheme.equals("https", ignoreCase = true) ||
                 !sourceOrigin.host.equals(TRUSTED_HOST, ignoreCase = true) ||
@@ -472,7 +472,15 @@ class MainActivity : AppCompatActivity() {
                     ?: return@execute
                 val messageType = payload.optString("type")
                 if (messageType.startsWith("download_")) {
-                    handleBlobDownloadMessage(payload)
+                    val success = handleBlobDownloadMessage(payload)
+                    val ackId = payload.optLong("ackId", -1L)
+                    if (ackId >= 0L) {
+                        val acknowledgement = JSONObject()
+                            .put("type", "download_ack")
+                            .put("ackId", ackId)
+                            .put("ok", success)
+                        runCatching { replyProxy.postMessage(acknowledgement.toString()) }
+                    }
                     return@execute
                 }
                 if (messageType == "state" && !payload.optBoolean("active", true)) {
@@ -581,8 +589,8 @@ class MainActivity : AppCompatActivity() {
      * Messages arrive only from the trusted main-frame origin and are serialized
      * on nativeAudioExecutor, so one download is written at a time.
      */
-    private fun handleBlobDownloadMessage(payload: JSONObject) {
-        when (payload.optString("type")) {
+    private fun handleBlobDownloadMessage(payload: JSONObject): Boolean {
+        return when (payload.optString("type")) {
             "download_start" -> {
                 abortBlobDownload()
                 val requestedName = payload.optString("filename").ifBlank { "SynSound-download" }
@@ -595,98 +603,114 @@ class MainActivity : AppCompatActivity() {
                 val expectedBytes = payload.optLong("size", -1L)
                 if (expectedBytes > MAX_BLOB_DOWNLOAD_BYTES) {
                     showBlobDownloadToast("Download is too large")
-                    return
-                }
-                try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    false
+                } else {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                ?: throw IllegalStateException("Could not create Downloads entry")
+                            blobDownloadUri = uri
+                            blobDownloadOutput = contentResolver.openOutputStream(uri, "w")
+                                ?: throw IllegalStateException("Could not open Downloads entry")
+                        } else {
+                            // Android 8/9 lack MediaStore.Downloads RELATIVE_PATH support.
+                            // Use the app-specific Downloads directory without broad storage access.
+                            val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                ?: throw IllegalStateException("Downloads directory unavailable")
+                            if (!directory.exists() && !directory.mkdirs()) {
+                                throw IllegalStateException("Could not create Downloads directory")
+                            }
+                            val file = File(directory, safeName)
+                            blobDownloadFile = file
+                            blobDownloadOutput = FileOutputStream(file, false)
                         }
-                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                            ?: throw IllegalStateException("Could not create Downloads entry")
-                        blobDownloadUri = uri
-                        blobDownloadOutput = contentResolver.openOutputStream(uri, "w")
-                            ?: throw IllegalStateException("Could not open Downloads entry")
-                    } else {
-                        // Android 8/9 lack MediaStore.Downloads RELATIVE_PATH support.
-                        // Use the app-specific Downloads directory without broad storage access.
-                        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                            ?: throw IllegalStateException("Downloads directory unavailable")
-                        if (!directory.exists() && !directory.mkdirs()) {
-                            throw IllegalStateException("Could not create Downloads directory")
-                        }
-                        val file = File(directory, safeName)
-                        blobDownloadFile = file
-                        blobDownloadOutput = FileOutputStream(file, false)
+                        blobDownloadBytes = 0L
+                        blobDownloadExpectedBytes = expectedBytes
+                        true
+                    } catch (_: Exception) {
+                        abortBlobDownload()
+                        showBlobDownloadToast("Could not start download")
+                        false
                     }
-                    blobDownloadBytes = 0L
-                    blobDownloadExpectedBytes = expectedBytes
-                } catch (_: Exception) {
-                    abortBlobDownload()
-                    showBlobDownloadToast("Could not start download")
                 }
             }
             "download_chunk" -> {
-                val output = blobDownloadOutput ?: return
+                val output = blobDownloadOutput
                 val encoded = payload.optString("data")
-                if (encoded.isBlank() || encoded.length > MAX_BLOB_CHUNK_ENCODED_CHARS) {
+                if (output == null) {
+                    false
+                } else if (encoded.isBlank() || encoded.length > MAX_BLOB_CHUNK_ENCODED_CHARS) {
                     abortBlobDownload()
                     showBlobDownloadToast("Download data was invalid")
-                    return
-                }
-                val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
-                    ?: run {
+                    false
+                } else {
+                    val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
+                    if (bytes == null || bytes.isEmpty() || bytes.size > MAX_BLOB_CHUNK_BYTES ||
+                        blobDownloadBytes + bytes.size > MAX_BLOB_DOWNLOAD_BYTES
+                    ) {
                         abortBlobDownload()
-                        showBlobDownloadToast("Download data was invalid")
-                        return
+                        showBlobDownloadToast("Download data was invalid or exceeded the size limit")
+                        false
+                    } else {
+                        try {
+                            output.write(bytes)
+                            blobDownloadBytes += bytes.size
+                            true
+                        } catch (_: Exception) {
+                            abortBlobDownload()
+                            showBlobDownloadToast("Could not write download")
+                            false
+                        }
                     }
-                if (bytes.isEmpty() || bytes.size > MAX_BLOB_CHUNK_BYTES ||
-                    blobDownloadBytes + bytes.size > MAX_BLOB_DOWNLOAD_BYTES
-                ) {
-                    abortBlobDownload()
-                    showBlobDownloadToast("Download exceeded the size limit")
-                    return
-                }
-                try {
-                    output.write(bytes)
-                    blobDownloadBytes += bytes.size
-                } catch (_: Exception) {
-                    abortBlobDownload()
-                    showBlobDownloadToast("Could not write download")
                 }
             }
             "download_finish" -> {
-                val output = blobDownloadOutput ?: return
-                try {
-                    if (blobDownloadExpectedBytes >= 0L && blobDownloadBytes != blobDownloadExpectedBytes) {
-                        throw IllegalStateException("Download size did not match the source")
-                    }
-                    output.flush()
-                    output.close()
-                    blobDownloadOutput = null
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val uri = blobDownloadUri ?: throw IllegalStateException("Missing download URI")
-                        val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                val output = blobDownloadOutput
+                if (output == null) {
+                    false
+                } else {
+                    try {
+                        if (blobDownloadExpectedBytes >= 0L && blobDownloadBytes != blobDownloadExpectedBytes) {
+                            throw IllegalStateException("Download size did not match the source")
                         }
-                        contentResolver.update(uri, values, null, null)
+                        output.flush()
+                        output.close()
+                        blobDownloadOutput = null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val uri = blobDownloadUri ?: throw IllegalStateException("Missing download URI")
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            }
+                            if (contentResolver.update(uri, values, null, null) <= 0) {
+                                throw IllegalStateException("Could not publish Downloads entry")
+                            }
+                        }
+                        val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            "Saved to Downloads"
+                        } else {
+                            "Saved to app-specific Downloads"
+                        }
+                        clearBlobDownloadState()
+                        showBlobDownloadToast(message)
+                        true
+                    } catch (_: Exception) {
+                        abortBlobDownload()
+                        showBlobDownloadToast("Could not finish download")
+                        false
                     }
-                    val message = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        "Saved to Downloads"
-                    } else {
-                        "Saved to app-specific Downloads"
-                    }
-                    clearBlobDownloadState()
-                    showBlobDownloadToast(message)
-                } catch (_: Exception) {
-                    abortBlobDownload()
-                    showBlobDownloadToast("Could not finish download")
                 }
             }
-            "download_abort" -> abortBlobDownload()
+            "download_abort" -> {
+                abortBlobDownload()
+                true
+            }
+            else -> false
         }
     }
 
@@ -868,10 +892,40 @@ class MainActivity : AppCompatActivity() {
                 if (pendingUrls.has(url)) return;
                 originalRevoke(url);
               };
+              var nextAckId = 0;
+              var pendingAcks = new Map();
+              window.addEventListener("message", function (event) {
+                var acknowledgement = event.data;
+                if (typeof acknowledgement === "string") {
+                  try { acknowledgement = JSON.parse(acknowledgement); } catch (_) { return; }
+                }
+                if (!acknowledgement || acknowledgement.type !== "download_ack") return;
+                var pending = pendingAcks.get(acknowledgement.ackId);
+                if (!pending) return;
+                pendingAcks.delete(acknowledgement.ackId);
+                clearTimeout(pending.timeout);
+                if (acknowledgement.ok) pending.resolve();
+                else pending.reject(new Error("Android could not save the recording"));
+              });
               function send(payload) {
-                window.synSoundNative.postMessage(JSON.stringify(payload));
+                return new Promise(function (resolve, reject) {
+                  var ackId = ++nextAckId;
+                  payload.ackId = ackId;
+                  var timeout = setTimeout(function () {
+                    pendingAcks.delete(ackId);
+                    reject(new Error("Android download acknowledgement timed out"));
+                  }, 30000);
+                  pendingAcks.set(ackId, { resolve: resolve, reject: reject, timeout: timeout });
+                  try {
+                    window.synSoundNative.postMessage(JSON.stringify(payload));
+                  } catch (error) {
+                    clearTimeout(timeout);
+                    pendingAcks.delete(ackId);
+                    reject(error);
+                  }
+                });
               }
-              function sendBytes(bytes) {
+              async function sendBytes(bytes) {
                 var binary = "";
                 for (var index = 0; index < bytes.length; index += 0x8000) {
                   binary += String.fromCharCode.apply(
@@ -879,7 +933,7 @@ class MainActivity : AppCompatActivity() {
                     bytes.subarray(index, Math.min(index + 0x8000, bytes.length))
                   );
                 }
-                send({ type: "download_chunk", data: btoa(binary) });
+                await send({ type: "download_chunk", data: btoa(binary) });
               }
               async function processQueue() {
                 if (active) return;
@@ -895,7 +949,7 @@ class MainActivity : AppCompatActivity() {
                       ? contentLength
                       : -1;
                     if (expectedBytes > 2147483648) throw new Error("Recording exceeds the 2 GiB download limit");
-                    send({
+                    await send({
                       type: "download_start",
                       filename: item.filename,
                       mimeType: response.headers.get("content-type") || "application/octet-stream",
@@ -913,18 +967,18 @@ class MainActivity : AppCompatActivity() {
                         if (totalBytes > 2147483648) {
                           throw new Error("Recording exceeds the 2 GiB download limit");
                         }
-                        sendBytes(bytes);
+                        await sendBytes(bytes);
                       }
                     }
                     if (expectedBytes >= 0 && totalBytes !== expectedBytes) {
                       throw new Error("Recording download was incomplete");
                     }
-                    send({ type: "download_finish" });
+                    await send({ type: "download_finish" });
                   } catch (_) {
                     if (reader) {
                       try { await reader.cancel(); } catch (_) {}
                     }
-                    try { send({ type: "download_abort" }); } catch (_) {}
+                    try { await send({ type: "download_abort" }); } catch (_) {}
                   } finally {
                     pendingUrls.delete(item.url);
                     originalRevoke(item.url);
